@@ -19,11 +19,10 @@ from jinja2 import Environment, FileSystemLoader
 from packaging.utils import canonicalize_name
 
 from pypi_tea import jobs, store
-from pypi_tea.config import settings
+from pypi_tea.config import TEA_VERSION, settings
 from pypi_tea.lookup import memoized, read
 from pypi_tea.models import ReleaseRecord
 from pypi_tea.services import osv
-from pypi_tea.tea import TEA_VERSION
 
 router = APIRouter()
 
@@ -67,8 +66,10 @@ _text_env.filters["md_url"] = md_url
 def render(template_name: str, **ctx: Any) -> str:
     ctx.setdefault("app_version", _VERSION)
     ctx.setdefault("server_root_url", settings.server_root_url)
+    ctx.setdefault("tea_version", TEA_VERSION)
     ctx.setdefault("posthog_api_key", settings.posthog_api_key)
     ctx.setdefault("posthog_host", settings.posthog_host)
+    ctx.setdefault("posthog_ui_host", settings.posthog_ui_host)
     env = _jinja_env if template_name.endswith(".html") else _text_env
     return env.get_template(template_name).render(**ctx)
 
@@ -96,11 +97,17 @@ _SEVERITIES = ("critical", "high", "medium", "low", "none", "unknown")
 
 INSIGHTS_URL = "https://insights.sbomify.com"
 
+# The advisory schemes sbomify Insights publishes a page for under the id itself
+# (the same set sbomify's own trust center links there). Insights folds an advisory
+# into its CVE's page, and a finding with a CVE alias is already shown by the CVE.
+_INSIGHTS_PREFIXES = ("CVE-", "GHSA-", "PYSEC-", "RUSTSEC-", "GO-", "MAL-", "OSV-", "SUSE-", "openSUSE-")
+
 
 def vulnerability_url(vuln_id: str) -> str:
-    """sbomify Insights has a page per CVE; anything without a CVE id goes to OSV."""
-    if vuln_id.startswith("CVE-"):
-        return f"{INSIGHTS_URL}/{quote(vuln_id)}/"
+    """The vulnerability's page on sbomify Insights; OSV for a scheme Insights doesn't publish."""
+    if vuln_id.startswith(_INSIGHTS_PREFIXES):
+        # Insights paths spell a colon (SUSE-SU-2015:0803-1) as a hyphen.
+        return f"{INSIGHTS_URL}/{quote(vuln_id.replace(':', '-'))}/"
     return f"https://osv.dev/vulnerability/{quote(vuln_id)}"
 
 
@@ -333,6 +340,4 @@ async def dashboard_markdown() -> Response:
 
 @router.get("/llms.txt", response_class=PlainTextResponse)
 async def llms_txt() -> PlainTextResponse:
-    return PlainTextResponse(
-        render("llms.txt", tea_spec_version=TEA_VERSION), headers={"Cache-Control": DASHBOARD_CACHE}
-    )
+    return PlainTextResponse(render("llms.txt"), headers={"Cache-Control": DASHBOARD_CACHE})

@@ -53,7 +53,8 @@ A single SQLite database in WAL mode, so any number of API processes read while 
 | `sboms` | Every SBOM found: format, validity, media type, SHA-256, and the content (zlib-compressed) |
 | `osv_scans` | Latest osv-scanner result per SBOM, keyed by its SHA-256: when, which scanner version, an error if osv-scanner couldn't read it, and the findings (zlib-compressed JSON) |
 | `entities` | Deterministic TEA UUID → product / release / component / artifact |
-| `listing` | Materialised browse order, so any page is a primary-key range read. `/packages` and the sitemap are rebuilt by the worker when the set of SBOMs changes; `/products` and `/productReleases` are appended to as releases are discovered |
+| `listing` | Materialised browse order, so any page is a primary-key range read. `/packages` is rebuilt by the worker when the set of SBOMs changes; `/products` and `/productReleases` are appended to as releases are discovered |
+| `sitemap`, `sitemap_shards` | Sitemap URLs in stable shards of 10k: a release keeps the shard it was first given, new ones fill the last shard, so a catalog change rewrites one shard file. `lastmod` moves only when what the page shows changes (SBOMs, wheels, attestations, scan findings). Kept by `save_release` and `save_osv_scans` |
 | `counters`, `daily_counters` | Running totals behind `/stats`, updated in the same transaction as each release |
 | `jobs` | Work queue: interactive lookups (priority 0) ahead of backfill (5) and scheduled refresh (9). Claims are leases, so a crashed worker's job is picked up again |
 | `missing` | Releases PyPI says don't exist, retried after an hour |
@@ -119,10 +120,12 @@ All settings are configurable via environment variables with the `PYPI_TEA_` pre
 | `PYPI_TEA_EMBEDDED_WORKER` | `false` | Run the worker inside the API process (development/tests only) |
 | `PYPI_TEA_OSV_SCANNER_PATH` | `osv-scanner` | osv-scanner binary used by `pypi-tea-osv` |
 | `PYPI_TEA_OSV_BATCH_SIZE` | `50` | SBOMs per osv-scanner run |
-| `PYPI_TEA_OSV_TIMEOUT_SECONDS` | `600` | Longest one osv-scanner run may take |
+| `PYPI_TEA_OSV_TIMEOUT_SECONDS` | `120` | Longest one osv-scanner run over a batch may take |
+| `PYPI_TEA_OSV_SBOM_TIMEOUT_SECONDS` | `60` | Longest one osv-scanner run over a single SBOM may take, when a batch that failed or timed out is retried one SBOM at a time; an SBOM that still times out is recorded as an error |
 | `PYPI_TEA_OSV_RESCAN_HOURS` | `24` | Rescan an SBOM once its last scan is this old |
 | `PYPI_TEA_POSTHOG_API_KEY` | sbomify's project key | PostHog project key for analytics; set it empty to turn analytics off |
-| `PYPI_TEA_POSTHOG_HOST` | `https://us.i.posthog.com` | PostHog ingestion host |
+| `PYPI_TEA_POSTHOG_HOST` | `https://t.sbomify.com` | PostHog ingestion host (sbomify's PostHog reverse proxy) |
+| `PYPI_TEA_POSTHOG_UI_HOST` | `https://us.posthog.com` | PostHog app host, which the browser SDK's links and toolbar open |
 
 ### Analytics
 
@@ -168,7 +171,7 @@ pypi-tea-osv --all           # rescan everything now
 
 `pypi-tea-osv` is a separate process from the worker, meant to run from a timer (`deploy/pypi-tea-osv.timer` runs it hourly). It needs [osv-scanner](https://github.com/google/osv-scanner/releases) v2 and outbound HTTPS to `api.osv.dev`. Each SBOM is scanned by content hash, so a document shipped in many wheels is scanned once, and a re-resolved release keeps its results. The SBOMs never change but the OSV database does, so each one is scanned again once a day.
 
-The package page, and its `.md` and `.json` copies, list each vulnerability once per affected component, with its CVSS severity, the fixed version and which wheels carry it. CVEs link to their page on [sbomify Insights](https://insights.sbomify.com); the few findings without a CVE id link to osv.dev. Until an SBOM has been scanned the page says nothing about vulnerabilities, rather than claiming there are none. An SBOM osv-scanner can't parse is recorded with the error and left out. If osv-scanner or the OSV API is unavailable, the run stops without recording anything and exits `2`, and the next run picks up where it stopped.
+The package page, and its `.md` and `.json` copies, list each vulnerability once per affected component, with its CVSS severity, the fixed version and which wheels carry it. Each one links to its page on [sbomify Insights](https://insights.sbomify.com): the CVE when there is one, otherwise the advisory's own id (GHSA, PYSEC, RUSTSEC, GO, MAL, OSV, SUSE/openSUSE). Only the schemes Insights doesn't publish, such as Debian and Ubuntu notices, link to osv.dev. Until an SBOM has been scanned the page says nothing about vulnerabilities, rather than claiming there are none. An SBOM osv-scanner can't parse is recorded with the error and left out. If osv-scanner or the OSV API is unavailable, the run stops without recording anything and exits `2`, and the next run picks up where it stopped.
 
 ### Migrating from 0.x (Redis)
 
@@ -182,12 +185,14 @@ While a release is still queued, its package page answers `503` with `Retry-Afte
 
 ## TEA endpoints
 
-pypi-tea speaks [TEA 1.0.0](https://github.com/CycloneDX/transparency-exchange-api) under `/v1.0.0` and at the root, and TEA 0.4.0 under `/v0.4.0` for older clients. `/.well-known/tea` advertises both. `/v0.3.0-beta.2`, the prefix earlier releases advertised, still serves 0.4.0.
+pypi-tea serves [TEA 1.0.0](https://github.com/CycloneDX/transparency-exchange-api). `/.well-known/tea` advertises it at `/v1.0.0`, and the same API also answers at the root. TEA 0.4.0 is also advertised and served at `/v0.4.0`; the previously advertised `/v0.3.0-beta.2` prefix remains an alias for that API.
+
+The legacy API keeps `pageOffset` / `pageSize` pagination, array collection lists, nested component releases, and artifact format download URLs. The TEA 1.0.0 API below retains its cursor paging, sorting and conditional downloads.
 
 | Endpoint | Description |
 |---|---|
-| `GET /discovery?tei=...` or `?purl=...` | Discovery by TEI (`tei://` or `urn:tei:`) or PURL |
-| `GET /products` | List or search products (`idType`, `idValue` query params) |
+| `GET /discovery?tei=...` or `?purl=...` | Resolve a `purl` TEI (`tei://` or `urn:tei:` form) or a PURL to its product release |
+| `GET /products` | List or search products (`idType=PURL`, `idValue`) |
 | `GET /product/{uuid}` | Get a product |
 | `GET /product/{uuid}/releases` | List releases for a product |
 | `GET /productReleases` | List or search product releases |
@@ -195,17 +200,25 @@ pypi-tea speaks [TEA 1.0.0](https://github.com/CycloneDX/transparency-exchange-a
 | `GET /productRelease/{uuid}/collection/latest` | Latest SBOM collection |
 | `GET /productRelease/{uuid}/collections` | All collections |
 | `GET /productRelease/{uuid}/collection/{version}` | Collection by version |
-| `GET /component/{uuid}` | Get a component (wheel) |
+| `GET /components` | List or search components (wheels) |
+| `GET /component/{uuid}` | Get a component |
 | `GET /component/{uuid}/releases` | Component releases |
-| `GET /componentRelease/{uuid}` | Get a component release with collection |
+| `GET /componentReleases` | List or search component releases |
+| `GET /componentRelease/{uuid}` | Get a component release with its latest collection |
 | `GET /componentRelease/{uuid}/collection/latest` | Latest collection |
 | `GET /componentRelease/{uuid}/collections` | All collections |
 | `GET /componentRelease/{uuid}/collection/{version}` | Collection by version |
-| `GET /artifact/{uuid}/latest` | Get an artifact (SBOM) |
-| `GET /artifact/{uuid}/{version}` | Artifact by version (always `1`: SBOMs never change) |
-| `GET /artifact/{uuid}/latest/download` | The SBOM itself (`mediaType` query param optional) |
+| `GET /artifact/{uuid}/latest`, `/artifact/{uuid}/1` | Get an artifact (SBOM) |
+| `GET /artifact/{uuid}/latest/download`, `/artifact/{uuid}/1/download` | Download the SBOM |
 
-Lists are paged with `pageSize` (at most 100) and the `pageToken` from the previous page's `nextPageToken`. In TEA 0.4.0 they take `pageOffset`, `GET /productRelease/{uuid}` has no collection, collection and component-release lists are plain arrays, and an artifact is `GET /artifact/{uuid}`, downloaded from `GET /artifact/{uuid}/download`.
+How pypi-tea fills in what TEA leaves to the server:
+
+- **Paging.** Lists take `pageSize` (1 to 100, default 25) and return `hasNext` and `nextPageToken`. A token works only with the path, filters and sort that produced it; otherwise the answer is `400 INVALID_PAGE_TOKEN`.
+- **Sorting.** `sortField` and `sortOrder` follow the spec, ties broken by `uuid`. A version sorts as a string, by code point. Across the whole catalog, `/productReleases` and `/componentReleases` sort only by `createdDate`, with ties in the order they were stored; any other `sortField` there is `400 INVALID_REQUEST`.
+- **Dates.** `createdDate` is when pypi-tea first stored the release, `releaseDate` when it was uploaded to PyPI.
+- **Search.** `idType=PURL` resolves the release the PURL names, honouring the `os`, `arch` and `file_name` qualifiers. Other identifier types match nothing.
+- **Artifacts.** Wheels never change, so every SBOM has one revision, version `1`. pypi-tea hosts the SBOM itself, so its format has no `url`: clients download it from `/artifact/{uuid}/1/download`, which sends a strong `ETag` and answers `If-None-Match` with `304`. No SBOM has a signature, so the signature downloads answer `404 SIGNATURE_NOT_FOUND`.
+- **Lifecycle (CLE).** PyPI publishes none, so the `/cle` endpoints answer `404 NOT_IMPLEMENTED`.
 
 ### Non-TEA endpoints
 
@@ -214,19 +227,20 @@ Lists are paged with `pageSize` (at most 100) and the `pageToken` from the previ
 | `GET /` | Statistics dashboard (Tailwind + Chart.js) |
 | `GET /package/{name}/{version}` | SBOM page for a release |
 | `GET /packages` | Browse releases with SBOMs (`page`, `format` query params) |
-| `GET /sitemap.xml` | Sitemap index; shards at `/sitemap-{n}.xml` |
+| `GET /sitemap.xml` | Sitemap index with per-shard `lastmod`; shards at `/sitemap-{n}.xml`, gzipped when the client accepts it |
+| `GET /artifact/{uuid}/download` | The SBOM file, as package pages link it |
 | `GET /attestation/{package}/{version}` | PEP 740 attestation results per wheel |
-| `GET /artifact/{uuid}/download` | SBOM download linked from the package pages |
 | `GET /stats` | Raw statistics JSON |
 | `GET /stats/timeseries` | Daily statistics (30 days) |
 | `GET /healthz` | Liveness: `200` when the database is readable |
 
 ## Example
 
-Discover SBOMs for a package:
+Discover SBOMs for a package, by PURL or by TEI (a `tei://` TEI carries the PURL Base64URL-encoded):
 
 ```bash
 curl "http://localhost:8000/v1.0.0/discovery?purl=pkg:pypi/cyclonedx-python-lib@8.4.0"
+curl "http://localhost:8000/v1.0.0/discovery?tei=tei://localhost/purl/cGtnOnB5cGkvY3ljbG9uZWR4LXB5dGhvbi1saWJAOC40LjA"
 ```
 
 Search by PURL:
@@ -235,13 +249,21 @@ Search by PURL:
 curl "http://localhost:8000/v1.0.0/products?idType=PURL&idValue=pkg:pypi/cyclonedx-python-lib@8.4.0"
 ```
 
+Or with the [libtea](https://pypi.org/project/libtea/) CLI:
+
+```bash
+pip install 'libtea[cli]'
+tea-cli search-releases --id-type PURL --id-value 'pkg:pypi/cyclonedx-python-lib@8.4.0' --base-url http://localhost:8000/v1.0.0
+```
+
 ## Data model
 
 | PyPI Concept | TEA Entity | UUID derived from |
 |---|---|---|
 | Package (e.g. `requests`) | Product | `uuid5(NS, "pkg:pypi/requests")` |
 | Version (e.g. `2.31.0`) | ProductRelease | `uuid5(NS, "pkg:pypi/requests@2.31.0")` |
-| Wheel file | Component + ComponentRelease | `uuid5(NS, "wheel:<filename>")` / `uuid5(NS, <wheel_url>)` |
+| Wheel file | Component + ComponentRelease, identified by `pkg:pypi/<name>@<version>?file_name=<filename>` | `uuid5(NS, "wheel:<filename>")` / `uuid5(NS, <wheel_url>)` |
+| The wheel's download | Distribution of the ComponentRelease | `uuid5(NS, "distribution:<wheel_url>")` |
 | SBOM file in wheel | Artifact | `uuid5(NS, "sbom:<wheel_url>:<sbom_path>")` |
 
 All UUIDs are deterministic (UUID v5 with a fixed namespace) so they're stable across requests and server restarts.
@@ -251,7 +273,7 @@ All UUIDs are deterministic (UUID v5 with a fixed namespace) so they're stable a
 A systemd setup is included in `deploy/`:
 
 ```bash
-sudo ./deploy/setup.sh 26.11.1    # installs into /opt/pypi-tea, enables both services
+sudo ./deploy/setup.sh 26.11.3    # installs into /opt/pypi-tea, enables both services
 sudoedit /etc/default/pypi-tea   # PYPI_TEA_SERVER_ROOT_URL=https://tea.example.com
 sudo systemctl restart pypi-tea pypi-tea-worker
 ```

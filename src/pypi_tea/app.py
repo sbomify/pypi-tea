@@ -12,14 +12,13 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from libtea.models import ErrorType
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from pypi_tea import analytics, db, sentry
-from pypi_tea.config import settings
+from pypi_tea.config import LEGACY_TEA_VERSION, TEA_VERSION, settings
 from pypi_tea.lookup import Overloaded, Pending, read
-from pypi_tea.routes import pages, seo, stats, tea
-from pypi_tea.routes.tea import InvalidRequest
-from pypi_tea.tea import LEGACY_TEA_VERSION, TEA_VERSION
+from pypi_tea.routes import legacy_tea, pages, seo, stats, tea
 from pypi_tea.usage import FLUSH_SECONDS, usage
 
 sentry.init("api")
@@ -78,21 +77,6 @@ async def _overloaded(_request: Request, _exc: Overloaded) -> JSONResponse:
     )
 
 
-@app.exception_handler(InvalidRequest)
-async def _invalid_request(_request: Request, exc: InvalidRequest) -> JSONResponse:
-    return exc.response()
-
-
-@app.exception_handler(RequestValidationError)
-async def _invalid_parameters(request: Request, exc: RequestValidationError) -> JSONResponse:
-    """A TEA 1.0.0 request with a bad parameter gets 400 and a TEA error body; anything else FastAPI's 422."""
-    prefix, path = _split_api_path(request.url.path)
-    if _API_PREFIXES.get(prefix, False) or path.lstrip("/").split("/", 1)[0] not in _TEA_ENDPOINTS:
-        return await request_validation_exception_handler(request, exc)
-    detail = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-    return InvalidRequest(detail).response()
-
-
 @app.exception_handler(Pending)
 async def _pending(_request: Request, _exc: Pending) -> JSONResponse:
     return JSONResponse(
@@ -102,36 +86,53 @@ async def _pending(_request: Request, _exc: Pending) -> JSONResponse:
     )
 
 
-# TEA clients construct versioned base URLs (e.g. /v1.0.0/discovery) after probing
-# /.well-known/tea, so the API is mounted under each version prefix. The root serves
-# 1.0.0, the default of a client given a base URL without a version. /v0.3.0-beta.2 is
-# what earlier releases advertised; it serves 0.4.0 so URLs handed out then keep working.
-_API_PREFIXES = {f"/v{TEA_VERSION}": False, f"/v{LEGACY_TEA_VERSION}": True, "/v0.3.0-beta.2": True}
+@app.exception_handler(tea.BadPageToken)
+async def _bad_page_token(_request: Request, exc: tea.BadPageToken) -> JSONResponse:
+    return tea.invalid(str(exc), ErrorType.INVALID_PAGE_TOKEN)
 
 
-def _version_root(version: str) -> Any:
-    async def version_root() -> dict[str, str]:
-        """Version prefix root — used by TEA clients to probe endpoint reachability."""
-        return {"version": version}
+@app.exception_handler(RequestValidationError)
+async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Keep legacy validation at 422; TEA 1.0.0 uses its error body and 400."""
+    if _split_api_path(_request.url.path)[0] in _LEGACY_PREFIXES:
+        return await request_validation_exception_handler(_request, exc)
+    message = "; ".join(f"{'.'.join(map(str, e['loc'][1:]))}: {e['msg']}" for e in exc.errors())
+    return tea.invalid(message)
 
-    return version_root
+
+# TEA clients construct versioned base URLs (e.g. /v1.0.0/discovery)
+# after probing /.well-known/tea, so the API is mounted under the version prefix too.
+_version_prefix = f"/v{TEA_VERSION}"
+_LEGACY_PREFIXES = (f"/v{LEGACY_TEA_VERSION}", "/v0.3.0-beta.2")
 
 
 def _split_api_path(path: str) -> tuple[str, str]:
-    """`/v1.0.0/discovery` -> (`/v1.0.0`, `/discovery`); a path outside the version prefixes keeps an empty one."""
-    prefix = next((p for p in _API_PREFIXES if path == p or path.startswith(p + "/")), "")
+    prefix = next((p for p in (_version_prefix, *_LEGACY_PREFIXES) if path == p or path.startswith(p + "/")), "")
     return prefix, path[len(prefix) :]
 
 
-for _prefix, _legacy in _API_PREFIXES.items():
-    _version = LEGACY_TEA_VERSION if _legacy else TEA_VERSION
-    app.add_api_route(_prefix, _version_root(_version), methods=["GET", "HEAD"])
-    app.include_router(tea.router(_legacy), prefix=_prefix)
-    app.include_router(stats.router, prefix=_prefix)
-app.include_router(tea.common)
-app.include_router(tea.downloads)
-app.include_router(tea.router(legacy=False))
+@app.head(_version_prefix)
+@app.get(_version_prefix)
+async def version_root() -> dict[str, str]:
+    """Version prefix root — used by TEA clients to probe endpoint reachability."""
+    return {"version": TEA_VERSION}
+
+
+app.include_router(tea.router)
+app.include_router(tea.router, prefix=_version_prefix)
 app.include_router(stats.router)
+app.include_router(stats.router, prefix=_version_prefix)
+_legacy_router = legacy_tea.build_router()
+
+
+async def legacy_version_root() -> dict[str, str]:
+    return {"version": LEGACY_TEA_VERSION}
+
+
+for _prefix in _LEGACY_PREFIXES:
+    app.add_api_route(_prefix, legacy_version_root, methods=["GET", "HEAD"])
+    app.include_router(_legacy_router, prefix=_prefix)
+    app.include_router(stats.router, prefix=_prefix)
 app.include_router(pages.router)
 app.include_router(seo.router)
 app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
@@ -158,6 +159,9 @@ _CACHE_RULES: tuple[tuple[str, str], ...] = (
     # Fonts and images never change in place; the stylesheet URL carries ?v=<version>.
     ("/static/", "public, max-age=86400, s-maxage=604800, stale-if-error=604800"),
     ("/artifact/", "public, max-age=86400, s-maxage=604800, stale-if-error=604800"),
+    # The catalog listings grow; one component and its release never change.
+    ("/components", "public, max-age=3600, s-maxage=3600, stale-if-error=86400"),
+    ("/componentReleases", "public, max-age=3600, s-maxage=3600, stale-if-error=86400"),
     ("/component", "public, max-age=86400, s-maxage=604800, stale-if-error=604800"),
     ("/productRelease/", "public, max-age=3600, s-maxage=86400, stale-if-error=604800"),
     ("/product", "public, max-age=3600, s-maxage=3600, stale-if-error=86400"),
@@ -173,7 +177,9 @@ _TEA_ENDPOINTS = frozenset(
         "product",
         "productReleases",
         "productRelease",
+        "components",
         "component",
+        "componentReleases",
         "componentRelease",
         "artifact",
     }
@@ -204,7 +210,7 @@ class EdgeMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        path = _split_api_path(scope["path"])[1]
+        _, path = _split_api_path(scope["path"])
         rule = next((header for prefix, header in _CACHE_RULES if path.startswith(prefix)), None)
         endpoint = path.lstrip("/").split("/", 1)[0]
         tracked = analytics.enabled() and endpoint in _TRACKED_ENDPOINTS
@@ -219,10 +225,9 @@ class EdgeMiddleware:
             if message["type"] == "http.response.start":
                 started = True
                 status = message["status"]
-                headers = [
-                    (k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control" or rule is None
-                ]
-                if rule is not None:
+                headers = list(message.get("headers", []))
+                # A handler's own Cache-Control wins, such as the revalidation TEA asks for on a latest download.
+                if rule is not None and all(k.lower() != b"cache-control" for k, _ in headers):
                     value = rule if status < 400 else ("no-store" if status >= 500 else "public, max-age=300")
                     headers.append((b"cache-control", value.encode()))
                 message["headers"] = headers
