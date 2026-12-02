@@ -6,6 +6,7 @@
       var page = {{ analytics_page | default({}) | tojson }};
       posthog.init({{ posthog_api_key | tojson }}, {
         api_host: {{ posthog_host | tojson }},
+        ui_host: {{ posthog_ui_host | tojson }},
         person_profiles: "identified_only",
         // Explicit, named events below instead of a click stream.
         autocapture: false,
