@@ -136,6 +136,30 @@ def _keyset(columns: tuple[str, ...], after: tuple[object, ...] | None, desc: bo
     return f"AND ({', '.join(columns)}) {'<' if desc else '>'} ({', '.join('?' * len(after))})", order
 
 
+# TEA 0.4.0 offset paging uses the maintained listing positions and counters.
+def list_products(conn: sqlite3.Connection, offset: int, limit: int) -> list[str]:
+    return [r["name"] for r in _listing_page(conn, ALL_PRODUCTS, offset, limit)]
+
+
+def count_products(conn: sqlite3.Connection) -> int:
+    return _listing_count(conn, ALL_PRODUCTS)
+
+
+def list_release_keys(conn: sqlite3.Connection, offset: int, limit: int) -> list[tuple[str, str]]:
+    return [(r["name"], r["version"]) for r in _listing_page(conn, ALL_RELEASES, offset, limit)]
+
+
+def count_listed_releases(conn: sqlite3.Connection) -> int:
+    return _listing_count(conn, ALL_RELEASES)
+
+
+def product_release_versions(conn: sqlite3.Connection, name: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT version FROM releases WHERE name = ? ORDER BY created DESC, version DESC", (name,)
+    ).fetchall()
+    return [r["version"] for r in rows]
+
+
 def product_names_page(conn: sqlite3.Connection, after: tuple[str] | None, limit: int, desc: bool) -> list[str]:
     """Product names in name order, after the name in `after`: a walk of the releases primary key."""
     where, order = _keyset(("name",), after, desc)

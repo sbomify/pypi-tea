@@ -35,7 +35,7 @@ from libtea.models import (
 from packageurl import PackageURL
 from packaging.utils import canonicalize_name
 
-from pypi_tea.config import TEA_VERSION, settings
+from pypi_tea.config import TEA_VERSION, TEA_VERSIONS, settings
 from pypi_tea.models import ReleaseRecord, SbomRecord, WheelRecord
 from pypi_tea.services.uuids import (
     component_release_uuid,
@@ -232,6 +232,6 @@ def discovery_info(name: str, version: str) -> list[DiscoveryInfo]:
     return [
         DiscoveryInfo(
             product_release_uuid=product_release_uuid(name, version),
-            servers=(TeaServerInfo(root_url=settings.server_root_url, versions=(TEA_VERSION,)),),
+            servers=(TeaServerInfo(root_url=settings.server_root_url, versions=TEA_VERSIONS),),
         )
     ]

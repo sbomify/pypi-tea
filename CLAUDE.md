@@ -59,7 +59,7 @@ Request flow for a TEI/PURL: route handler → `lookup.ensure_release()` → sto
 - **`usage.py`** — in-memory usage counters flushed to SQLite every 10 s
 - **`analytics.py`** — PostHog events (queued, sent by a background thread; never raises). `EdgeMiddleware` binds the caller's anonymous id per request; browser events come from `templates/_analytics.html` and `data-ph-*` attributes
 - **`services/`** — `pypi.py` (JSON API, wheel platform filter), `wheel_reader.py` (async range-request ZIP reader), `sbom_format.py`, `attestation.py`, `uuids.py`, `osv.py` (runs osv-scanner and reduces its report to page findings)
-- **`routes/`** — `tea.py` (all TEA endpoints), `pages.py` (HTML, plus a `.md` twin of every page, `.json` for package pages, and `/llms.txt`), `seo.py` (robots, sharded sitemap), `stats.py`
+- **`routes/`** — `tea.py` (TEA 1.0.0), `legacy_tea.py` (0.4.0 compatibility at `/v0.4.0` and `/v0.3.0-beta.2`), `pages.py` (HTML, plus a `.md` twin of every page, `.json` for package pages, and `/llms.txt`), `seo.py` (robots, sharded sitemap), `stats.py`
 
 ### Data model mapping
 
@@ -74,7 +74,7 @@ PyPI Package → TEA Product, Version → ProductRelease, Wheel file → Compone
 
 ### Testing
 
-`tests/conftest.py` provides a temp `database` fixture, a `FakePyPI` httpx transport (JSON API + range-capable wheels), and a session `tea_server` running the real app with an embedded worker against live PyPI for `libtea`'s conformance checks, run against the `/v1.0.0` mount. `tests/test_tea_api.py` covers the TEA 1.0.0 behaviour conformance doesn't check, offline. `tests/test_osv.py` stands in a small script for osv-scanner, so no test needs the binary or the OSV API. 23/28 conformance checks pass; the 5 CLE checks are skipped (PyPI has no lifecycle data) and any other skip fails the test.
+`tests/conftest.py` provides a temp `database` fixture, a `FakePyPI` httpx transport (JSON API + range-capable wheels), and a session `tea_server` running the real app with an embedded worker against live PyPI for `libtea`'s conformance checks, run against both `/v1.0.0` and `/v0.4.0`. `tests/test_tea_api.py` covers the TEA 1.0.0 behaviour conformance doesn't check, offline. `tests/test_osv.py` stands in a small script for osv-scanner, so no test needs the binary or the OSV API. The CLE checks are skipped (PyPI has no lifecycle data), as is the token-pagination check on TEA 0.4.0; any other skip fails the test.
 
 ## Conventions
 

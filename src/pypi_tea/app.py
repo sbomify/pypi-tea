@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,9 +16,9 @@ from libtea.models import ErrorType
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from pypi_tea import analytics, db, sentry
-from pypi_tea.config import TEA_VERSION, settings
+from pypi_tea.config import LEGACY_TEA_VERSION, TEA_VERSION, settings
 from pypi_tea.lookup import Overloaded, Pending, read
-from pypi_tea.routes import pages, seo, stats, tea
+from pypi_tea.routes import legacy_tea, pages, seo, stats, tea
 from pypi_tea.usage import FLUSH_SECONDS, usage
 
 sentry.init("api")
@@ -92,7 +93,9 @@ async def _bad_page_token(_request: Request, exc: tea.BadPageToken) -> JSONRespo
 
 @app.exception_handler(RequestValidationError)
 async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
-    """A malformed request gets TEA 1.0.0's error body and 400, not FastAPI's 422."""
+    """Keep legacy validation at 422; TEA 1.0.0 uses its error body and 400."""
+    if _split_api_path(_request.url.path)[0] in _LEGACY_PREFIXES:
+        return await request_validation_exception_handler(_request, exc)
     message = "; ".join(f"{'.'.join(map(str, e['loc'][1:]))}: {e['msg']}" for e in exc.errors())
     return tea.invalid(message)
 
@@ -100,6 +103,12 @@ async def _invalid_request(_request: Request, exc: RequestValidationError) -> JS
 # TEA clients construct versioned base URLs (e.g. /v1.0.0/discovery)
 # after probing /.well-known/tea, so the API is mounted under the version prefix too.
 _version_prefix = f"/v{TEA_VERSION}"
+_LEGACY_PREFIXES = (f"/v{LEGACY_TEA_VERSION}", "/v0.3.0-beta.2")
+
+
+def _split_api_path(path: str) -> tuple[str, str]:
+    prefix = next((p for p in (_version_prefix, *_LEGACY_PREFIXES) if path == p or path.startswith(p + "/")), "")
+    return prefix, path[len(prefix) :]
 
 
 @app.head(_version_prefix)
@@ -113,6 +122,17 @@ app.include_router(tea.router)
 app.include_router(tea.router, prefix=_version_prefix)
 app.include_router(stats.router)
 app.include_router(stats.router, prefix=_version_prefix)
+_legacy_router = legacy_tea.build_router()
+
+
+async def legacy_version_root() -> dict[str, str]:
+    return {"version": LEGACY_TEA_VERSION}
+
+
+for _prefix in _LEGACY_PREFIXES:
+    app.add_api_route(_prefix, legacy_version_root, methods=["GET", "HEAD"])
+    app.include_router(_legacy_router, prefix=_prefix)
+    app.include_router(stats.router, prefix=_prefix)
 app.include_router(pages.router)
 app.include_router(seo.router)
 app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
@@ -190,9 +210,7 @@ class EdgeMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        path: str = scope["path"]
-        if path.startswith(_version_prefix):
-            path = path[len(_version_prefix) :]
+        _, path = _split_api_path(scope["path"])
         rule = next((header for prefix, header in _CACHE_RULES if path.startswith(prefix)), None)
         endpoint = path.lstrip("/").split("/", 1)[0]
         tracked = analytics.enabled() and endpoint in _TRACKED_ENDPOINTS

@@ -25,7 +25,7 @@ from libtea.models import (
 from libtea.server import to_wire
 
 from pypi_tea import analytics, store, tea
-from pypi_tea.config import TEA_VERSION, settings
+from pypi_tea.config import TEA_VERSIONS, settings
 from pypi_tea.lookup import Overloaded, Pending, ensure_release, read
 from pypi_tea.models import Entity, ReleaseRecord, SbomRecord, WheelRecord
 from pypi_tea.services.pypi import filter_wheels_by_platform
@@ -206,7 +206,7 @@ async def well_known_tea() -> Any:
     return to_wire(
         TeaWellKnown(
             schema_version=1,
-            endpoints=(TeaEndpoint(url=settings.server_root_url, versions=(TEA_VERSION,), priority=1.0),),
+            endpoints=(TeaEndpoint(url=settings.server_root_url, versions=TEA_VERSIONS, priority=1.0),),
         )
     )
 

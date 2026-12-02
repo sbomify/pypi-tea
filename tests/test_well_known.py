@@ -31,7 +31,7 @@ class TestWellKnownTea:
         data = client.get("/.well-known/tea").json()
         ep = data["endpoints"][0]
         assert ep["url"] == settings.server_root_url
-        assert ep["versions"] == ["1.0.0"]
+        assert ep["versions"] == ["1.0.0", "0.4.0"]
         assert ep["priority"] == 1.0
 
     def test_cache_header(self, client: httpx.Client) -> None:
@@ -49,8 +49,8 @@ class TestVersionProbe:
         assert resp.status_code == 200
         assert resp.json()["version"] == TEA_VERSION
 
-    def test_old_version_prefix_is_gone(self, client: httpx.Client) -> None:
-        assert client.get("/v0.3.0-beta.2/discovery", params={"tei": TEI}).status_code == 404
+    def test_old_version_prefix_is_preserved(self, client: httpx.Client) -> None:
+        assert client.get("/v0.3.0-beta.2/discovery", params={"tei": TEI}).status_code == 200
 
 
 class TestVersionedRoutes:

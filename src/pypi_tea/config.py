@@ -2,6 +2,8 @@ from pydantic_settings import BaseSettings
 
 # The TEA version served, at /.well-known/tea and under /v<version>.
 TEA_VERSION = "1.0.0"
+LEGACY_TEA_VERSION = "0.4.0"
+TEA_VERSIONS = (TEA_VERSION, LEGACY_TEA_VERSION)
 
 
 class Settings(BaseSettings):

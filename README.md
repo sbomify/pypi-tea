@@ -185,7 +185,9 @@ While a release is still queued, its package page answers `503` with `Retry-Afte
 
 ## TEA endpoints
 
-pypi-tea serves [TEA 1.0.0](https://github.com/CycloneDX/transparency-exchange-api). `/.well-known/tea` advertises it at `/v1.0.0`, and the same API also answers at the root.
+pypi-tea serves [TEA 1.0.0](https://github.com/CycloneDX/transparency-exchange-api). `/.well-known/tea` advertises it at `/v1.0.0`, and the same API also answers at the root. TEA 0.4.0 is also advertised and served at `/v0.4.0`; the previously advertised `/v0.3.0-beta.2` prefix remains an alias for that API.
+
+The legacy API keeps `pageOffset` / `pageSize` pagination, array collection lists, nested component releases, and artifact format download URLs. The TEA 1.0.0 API below retains its cursor paging, sorting and conditional downloads.
 
 | Endpoint | Description |
 |---|---|

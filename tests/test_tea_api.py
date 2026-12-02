@@ -2,6 +2,7 @@
 error bodies, response shapes and artifact downloads. Offline, against a fake PyPI."""
 
 import base64
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -170,7 +171,7 @@ async def test_discovery_forms(client: httpx.AsyncClient) -> None:
         resp = await client.get(f"{V}/discovery", params=params)
         assert resp.status_code == 200, params
         [found] = resp.json()
-        assert found["servers"] == [{"rootUrl": settings.server_root_url, "versions": ["1.0.0"]}]
+        assert found["servers"] == [{"rootUrl": settings.server_root_url, "versions": ["1.0.0", "0.4.0"]}]
 
 
 async def test_discovery_errors(client: httpx.AsyncClient) -> None:
@@ -261,3 +262,67 @@ async def test_artifact_download(client: httpx.AsyncClient) -> None:
     assert resp.json() == {"error": "SIGNATURE_NOT_FOUND"}
     resp = await client.get(f"{V}/artifact/{uuid}/2/signature/download")
     assert resp.json() == {"error": "OBJECT_UNKNOWN"}
+
+
+# The compatibility mounts retain their wire contract while 1.0.0 uses master's implementation.
+@pytest.mark.parametrize("prefix", ["/v0.4.0", "/v0.3.0-beta.2"])
+async def test_legacy_release_collections_and_downloads(client: httpx.AsyncClient, prefix: str) -> None:
+    assert (await client.get(prefix)).json() == {"version": "0.4.0"}
+    assert (await client.head(prefix)).status_code == 200
+    response = await client.get(f"{prefix}/discovery", params={"tei": "urn:tei:purl:localhost:pkg:pypi/a@2.0"})
+    assert response.status_code == 200
+    assert "max-age=3600" in response.headers["cache-control"]
+    [found] = response.json()
+    assert found["servers"][0]["versions"] == ["1.0.0", "0.4.0"]
+    release_uuid = found["productReleaseUuid"]
+    release = (await client.get(f"{prefix}/productRelease/{release_uuid}")).json()
+    assert "latestCollection" not in release
+    collections = (await client.get(f"{prefix}/productRelease/{release_uuid}/collections")).json()
+    assert isinstance(collections, list) and len(collections) == 1
+    collection = collections[0]
+    assert "date" in collection and "createdDate" not in collection
+    component_uuid = release["components"][0]["uuid"]
+    component = (await client.get(f"{prefix}/component/{component_uuid}")).json()
+    assert component["uuid"] == component_uuid
+    component_releases = (await client.get(f"{prefix}/component/{component_uuid}/releases")).json()
+    assert isinstance(component_releases, list) and len(component_releases) == 1
+    component_release_uuid = component_releases[0]["uuid"]
+    nested = (await client.get(f"{prefix}/componentRelease/{component_release_uuid}")).json()
+    assert nested["release"]["uuid"] == component_release_uuid
+    assert "date" in nested["latestCollection"]
+    assert isinstance(
+        (await client.get(f"{prefix}/componentRelease/{component_release_uuid}/collections")).json(), list
+    )
+    artifact = collection["artifacts"][0]
+    metadata = (await client.get(f"{prefix}/artifact/{artifact['uuid']}")).json()
+    assert metadata == artifact
+    assert (await client.get(f"{prefix}/artifact/{artifact['uuid']}/latest")).json() == metadata
+    fmt = metadata["formats"][0]
+    assert fmt["url"] == f"{settings.server_root_url}/v0.4.0/artifact/{artifact['uuid']}/download"
+    response = await client.get(f"{prefix}/artifact/{artifact['uuid']}/download")
+    assert response.status_code == 200
+    assert hashlib.sha256(response.content).hexdigest() == fmt["checksums"][0]["algValue"]
+    modern = (await client.get(f"{V}/artifact/{artifact['uuid']}/latest")).json()
+    assert "url" not in modern["formats"][0]
+
+
+@pytest.mark.parametrize("prefix", ["/v0.4.0", "/v0.3.0-beta.2"])
+async def test_legacy_offset_pages_and_errors(client: httpx.AsyncClient, prefix: str) -> None:
+    names: list[str] = []
+    for offset in range(3):
+        page = (await client.get(f"{prefix}/products", params={"pageOffset": offset, "pageSize": 1})).json()
+        assert page["pageStartIndex"] == offset
+        assert page["pageSize"] == 1 and page["totalResults"] == 3
+        assert page["timestamp"].endswith("Z") and "." not in page["timestamp"]
+        assert "hasNext" not in page
+        names.extend(row["name"] for row in page["results"])
+    assert set(names) == {"a", "b", "c"}
+    page = (await client.get(f"{prefix}/productReleases", params={"pageOffset": 3, "pageSize": 1})).json()
+    assert page["totalResults"] == 4 and len(page["results"]) == 1
+    product = product_uuid("b")
+    page = (await client.get(f"{prefix}/product/{product}/releases", params={"pageSize": 1})).json()
+    assert page["totalResults"] == 2 and len(page["results"]) == 1
+    assert (await client.get(f"{prefix}/products", params={"pageSize": 0})).status_code == 422
+    assert (await client.get(f"{prefix}/products", params={"pageOffset": 2**63 - 1})).status_code == 422
+    missing = await client.get(f"{prefix}/product/00000000-0000-0000-0000-000000000000")
+    assert missing.status_code == 404 and missing.json() == {"error": "OBJECT_UNKNOWN"}
