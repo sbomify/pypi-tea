@@ -124,7 +124,7 @@ All settings are configurable via environment variables with the `PYPI_TEA_` pre
 | `PYPI_TEA_OSV_SBOM_TIMEOUT_SECONDS` | `60` | Longest one osv-scanner run over a single SBOM may take, when a batch that failed or timed out is retried one SBOM at a time; an SBOM that still times out is recorded as an error |
 | `PYPI_TEA_OSV_RESCAN_HOURS` | `24` | Rescan an SBOM once its last scan is this old |
 | `PYPI_TEA_POSTHOG_API_KEY` | sbomify's project key | PostHog project key for analytics; set it empty to turn analytics off |
-| `PYPI_TEA_POSTHOG_HOST` | `https://us.i.posthog.com` | PostHog ingestion host |
+| `PYPI_TEA_POSTHOG_HOST` | `https://t.sbomify.com` | PostHog ingestion host (sbomify's PostHog reverse proxy) |
 
 ### Analytics
 
