@@ -125,6 +125,7 @@ All settings are configurable via environment variables with the `PYPI_TEA_` pre
 | `PYPI_TEA_OSV_RESCAN_HOURS` | `24` | Rescan an SBOM once its last scan is this old |
 | `PYPI_TEA_POSTHOG_API_KEY` | sbomify's project key | PostHog project key for analytics; set it empty to turn analytics off |
 | `PYPI_TEA_POSTHOG_HOST` | `https://t.sbomify.com` | PostHog ingestion host (sbomify's PostHog reverse proxy) |
+| `PYPI_TEA_POSTHOG_UI_HOST` | `https://us.posthog.com` | PostHog app host, which the browser SDK's links and toolbar open |
 
 ### Analytics
 

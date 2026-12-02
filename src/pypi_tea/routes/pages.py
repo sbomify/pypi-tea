@@ -69,6 +69,7 @@ def render(template_name: str, **ctx: Any) -> str:
     ctx.setdefault("tea_version", TEA_VERSION)
     ctx.setdefault("posthog_api_key", settings.posthog_api_key)
     ctx.setdefault("posthog_host", settings.posthog_host)
+    ctx.setdefault("posthog_ui_host", settings.posthog_ui_host)
     env = _jinja_env if template_name.endswith(".html") else _text_env
     return env.get_template(template_name).render(**ctx)
 

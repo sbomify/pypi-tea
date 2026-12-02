@@ -166,6 +166,8 @@ async def test_package_page_tags_browser_events(
     monkeypatch.setattr(settings, "posthog_api_key", "phc_test")
     html = (await client.get("/package/maturin/1.8.1")).text
     assert 'posthog.init("phc_test"' in html
+    assert 'api_host: "https://t.sbomify.com"' in html
+    assert 'ui_host: "https://us.posthog.com"' in html
     assert '"page_type": "package"' in html
     assert '"package": "maturin"' in html
     assert 'data-ph-event="sbom_download_clicked"' in html

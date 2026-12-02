@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     # the browser snippet ships it to every visitor. Set it empty to turn analytics off.
     posthog_api_key: str = "phc_pbDJTxYmvCVsafKTuQNkYCLWYf5eTXKax6tLMPMHxXeu"
     posthog_host: str = "https://t.sbomify.com"
+    # Where the browser SDK's links and toolbar open. Needed because posthog_host is a reverse proxy.
+    posthog_ui_host: str = "https://us.posthog.com"
 
     model_config = {"env_prefix": "PYPI_TEA_"}
 
